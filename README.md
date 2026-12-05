@@ -5,6 +5,8 @@ Streamlit options analytics dashboard for **NIFTY, SENSEX and BANKNIFTY** using 
 ## Features
 - Dhan expiry discovery and option-chain REST snapshots
 - CE / PE heatmaps for OI, OI change, volume, LTP and IV
+- Full option-chain view with CE/PE Delta, Gamma, Theta and Vega
+- On-demand 20-level bid/ask depth snapshot for selected NIFTY/BANKNIFTY ATM option contracts
 - OI change comparison between consecutive locally saved snapshots
 - Long buildup, short buildup, short covering and long unwinding labels
 - PCR, Max Pain, highest Call OI and Put OI strikes
@@ -81,6 +83,11 @@ DHAN_CLIENT_ID = "YOUR_DHAN_CLIENT_ID"
 DHAN_ACCESS_TOKEN = "YOUR_DHAN_ACCESS_TOKEN"
 ```
 4. Deploy. The REST dashboard works in Cloud; for the underlying WebSocket signal history, run the worker on a separate always-on machine/server and configure shared persistent storage if you need the same database available to the app.
+
+## 20-level order-book depth
+The dashboard has an on-demand FullDepth snapshot for selected NIFTY/BANKNIFTY ATM CE or PE contracts. It uses the official DhanHQ Python SDK `FullDepth` WebSocket and displays up to 20 bid/ask levels with price, quantity, order count and spread. It does not display an index-spot order book: the selected option contract has the executable order book.
+
+Dhan's documented FullDepth exchange mappings are NSE equity and NSE F&O. SENSEX BSE_FNO depth is therefore not enabled in this NSE-only adapter; SENSEX option-chain OI/Greeks remain available. The snapshot button requires an active Dhan Data API depth entitlement and a valid option contract security ID. The request has a bounded 10-second wait and will report a timeout rather than hang indefinitely.
 
 ## Dhan API endpoints
 - `POST /optionchain/expirylist`
