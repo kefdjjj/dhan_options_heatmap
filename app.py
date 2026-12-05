@@ -13,6 +13,7 @@ from analytics import (normalize_chain, calculate_summary, make_demo_chain,
                        add_snapshot_deltas, market_bias, trend_table)
 from oi_store import save_option_snapshot, previous_option_snapshot, latest_live_ticks, load_live_price_history
 from signal_engine import evaluate_ce_pe
+from depth_stream import fetch_20_depth
 
 st.set_page_config(page_title="Dhan Options Heatmap PRO", page_icon="🟩", layout="wide")
 st.markdown("""
@@ -205,11 +206,40 @@ st.dataframe(buildup, use_container_width=True, hide_index=True)
 
 st.subheader("Option chain detail")
 columns = ["strike","ce_ltp","ce_oi","ce_oi_change","ce_volume","ce_iv",
-           "pe_iv","pe_volume","pe_oi_change","pe_oi","pe_ltp"]
+           "ce_delta","ce_gamma","ce_theta","ce_vega",
+           "pe_iv","pe_volume","pe_oi_change","pe_oi","pe_ltp",
+           "pe_delta","pe_gamma","pe_theta","pe_vega"]
 detail = view[columns].copy()
 detail.columns = ["Strike","CE LTP","CE OI","CE ΔOI","CE Volume","CE IV",
-                  "PE IV","PE Volume","PE ΔOI","PE OI","PE LTP"]
+                  "CE Delta","CE Gamma","CE Theta","CE Vega",
+                  "PE IV","PE Volume","PE ΔOI","PE OI","PE LTP",
+                  "PE Delta","PE Gamma","PE Theta","PE Vega"]
 st.dataframe(detail, use_container_width=True, hide_index=True)
+
+st.subheader("20-level live order book — selected ATM option")
+st.caption("Depth is for the selected option contract, not the index spot. Dhan FullDepth currently documents NSE equity and NSE F&O segments.")
+if demo:
+    st.info("Demo mode does not connect to the live depth WebSocket.")
+elif symbol == "SENSEX":
+    st.warning("SENSEX option-chain analytics and Greeks are available above. Dhan's documented FullDepth WebSocket supports NSE_EQ and NSE_FNO; BSE_FNO SENSEX depth is not supported by this adapter.")
+else:
+    depth_side = st.radio("ATM option side", ["CE", "PE"], horizontal=True, key="depth_side")
+    depth_id = chain.loc[atm_i].get(f"{depth_side.lower()}_security_id")
+    if not depth_id or pd.isna(depth_id):
+        st.warning("Dhan's option-chain response did not return a contract security ID for this ATM strike. Verify the instrument master / contract mapping.")
+    elif st.button("Fetch 20-level depth snapshot", type="secondary"):
+        try:
+            with st.spinner("Connecting to Dhan FullDepth WebSocket..."):
+                depth_df = fetch_20_depth(client_id, access_token, str(depth_id), timeout_seconds=10)
+            if depth_df.empty:
+                st.warning("No complete 20-level bid/ask snapshot was received. Retry during market hours and verify Data API entitlement.")
+            else:
+                st.success(f"Received {len(depth_df)} paired depth levels for {symbol} {atm:,.0f} {depth_side}.")
+                st.dataframe(depth_df, use_container_width=True, hide_index=True)
+        except Exception as exc:
+            st.error(f"Depth feed error: {exc}")
+
+
 
 col_a, col_b = st.columns(2)
 with col_a:
