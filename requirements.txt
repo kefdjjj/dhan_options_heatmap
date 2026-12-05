@@ -3,5 +3,5 @@ pandas>=2.1
 numpy>=1.26
 plotly>=5.22
 requests>=2.31
-dhanhq>=2.0.2
+dhanhq>=2.1.0
 python-dotenv>=1.0
