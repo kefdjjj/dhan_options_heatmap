@@ -40,6 +40,9 @@ def normalize_chain(payload):
             greeks = option.get("greeks") or {}
             for greek in ("delta", "gamma", "theta", "vega"):
                 row[f"{side}_{greek}"] = _number(greeks, greek, 0)
+            # Some instrument/option-chain payload versions expose the contract ID.
+            contract_id = option.get("security_id", option.get("securityId", option.get("securityID")))
+            row[f"{side}_security_id"] = str(contract_id) if contract_id not in (None, "") else None
         rows.append(row)
     df = pd.DataFrame(rows)
     if not df.empty:
@@ -56,12 +59,15 @@ def add_snapshot_deltas(df, previous):
             oi_deltas.append(float(row[f"{side}_oi"]) - old["oi"] if old else np.nan)
         out[f"{side}_ltp_delta"] = ltp_deltas
         out[f"{side}_oi_snapshot_delta"] = oi_deltas
-        price_up = out[f"{side}_ltp_delta"] > 0
-        oi_up = out[f"{side}_oi_snapshot_delta"] > 0
+        price_delta = out[f"{side}_ltp_delta"]
+        oi_delta = out[f"{side}_oi_snapshot_delta"]
+        price_up, price_down = price_delta > 0, price_delta < 0
+        oi_up, oi_down = oi_delta > 0, oi_delta < 0
+        has_comparison = price_delta.notna() & oi_delta.notna()
         out[f"{side}_buildup"] = np.select(
-            [price_up & oi_up, (~price_up) & oi_up, price_up & (~oi_up), (~price_up) & (~oi_up)],
+            [price_up & oi_up, price_down & oi_up, price_up & oi_down, price_down & oi_down],
             ["Long buildup", "Short buildup", "Short covering", "Long unwinding"],
-            default="Awaiting second snapshot"
+            default=np.where(has_comparison, "No meaningful change", "Awaiting second snapshot")
         )
     # Net pressure proxy: put OI addition supports bullish positioning; call OI addition bearish.
     out["net_oi_pressure"] = out["pe_oi_change"].fillna(0) - out["ce_oi_change"].fillna(0)

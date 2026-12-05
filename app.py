@@ -12,6 +12,7 @@ from dhan_client import DhanClient, DhanAPIError
 from analytics import (normalize_chain, calculate_summary, make_demo_chain,
                        add_snapshot_deltas, market_bias, trend_table)
 from oi_store import save_option_snapshot, previous_option_snapshot, latest_live_ticks, load_live_price_history
+from signal_engine import evaluate_ce_pe
 
 st.set_page_config(page_title="Dhan Options Heatmap PRO", page_icon="🟩", layout="wide")
 st.markdown("""
@@ -52,6 +53,11 @@ with st.sidebar:
     wing = st.slider("Strikes around ATM", 5, 30, 12)
     refresh_seconds = st.select_slider("Refresh interval", options=[15, 30, 45, 60, 90, 120], value=30)
     auto_refresh = st.toggle("Auto-refresh option chain", value=False)
+    st.divider()
+    st.header("CE / PE signal engine")
+    signal_threshold = st.slider("Minimum signal score", 60, 95, 75, 5)
+    premium_risk_pct = st.slider("Option premium stop-loss (%)", 5, 40, 20, 1)
+    st.caption("Signals are decision support only. Orders remain manual; no broker orders are placed.")
     st.caption("Option-chain REST refreshes are throttled. WebSocket worker is optional and runs separately.")
 
 if not demo and (not client_id or not access_token):
@@ -108,6 +114,19 @@ if chain.empty:
 
 # Compare the current snapshot against the previously stored one, then persist this snapshot.
 previous = previous_option_snapshot(symbol, expiry)
+now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
+if previous:
+    previous_time = pd.to_datetime(next(iter(previous.values())).get("captured_at"), errors="coerce")
+    if pd.isna(previous_time):
+        previous = {}
+    else:
+        if previous_time.tzinfo is None:
+            previous_time = previous_time.tz_localize("Asia/Kolkata")
+        else:
+            previous_time = previous_time.tz_convert("Asia/Kolkata")
+        age_seconds = (now_ist - previous_time.to_pydatetime()).total_seconds()
+        if previous_time.date() != now_ist.date() or age_seconds < 0 or age_seconds > 600:
+            previous = {}
 chain = add_snapshot_deltas(chain, previous)
 saved_at = save_option_snapshot(symbol, expiry, chain)
 summary = calculate_summary(chain, spot)
@@ -208,19 +227,87 @@ with col_b:
     pressure.update_layout(height=480, xaxis_title="Strike", yaxis_title="Net OI change")
     st.plotly_chart(pressure, use_container_width=True)
 
-st.subheader("Multi-timeframe index trend (1m / 3m / 5m / 15m)")
+# Build today's underlying candles from locally captured Dhan WebSocket ticks.
+now_ist = datetime.now(ZoneInfo("Asia/Kolkata"))
 tick_rows = load_live_price_history(security_id)
+candles = pd.DataFrame()
+data_fresh = False
+last_tick_age = None
 if tick_rows:
     ticks = pd.DataFrame(tick_rows, columns=["timestamp", "ltp"])
-    ticks["timestamp"] = pd.to_datetime(ticks["timestamp"])
-    ticks = ticks.drop_duplicates("timestamp").set_index("timestamp").sort_index()
-    candles = ticks["ltp"].resample("1min").ohlc().dropna()
-    candles["volume"] = 0
+    ticks["timestamp"] = pd.to_datetime(ticks["timestamp"], errors="coerce")
+    ticks = ticks.dropna(subset=["timestamp", "ltp"])
+    if not ticks.empty:
+        if ticks["timestamp"].dt.tz is None:
+            ticks["timestamp"] = ticks["timestamp"].dt.tz_localize("Asia/Kolkata")
+        else:
+            ticks["timestamp"] = ticks["timestamp"].dt.tz_convert("Asia/Kolkata")
+        ticks = ticks[ticks["timestamp"].dt.date == now_ist.date()]
+        if not ticks.empty:
+            ticks = ticks.drop_duplicates("timestamp").set_index("timestamp").sort_index()
+            last_tick_time = ticks.index[-1]
+            last_tick_age = max(0.0, (now_ist - last_tick_time.to_pydatetime()).total_seconds())
+            data_fresh = last_tick_age <= 90
+            candles = ticks["ltp"].astype(float).resample("1min").ohlc().dropna()
+            candles["volume"] = 0
+
+# The market-time gate is deliberately conservative; exchange holidays are not inferred here.
+market_clock_open = (now_ist.weekday() < 5 and
+                     (now_ist.hour, now_ist.minute) >= (9, 15) and
+                     (now_ist.hour, now_ist.minute) < (15, 30))
+
+signal = evaluate_ce_pe(
+    candles, chain, spot, summary,
+    symbol=symbol, expiry=expiry,
+    market_open=market_clock_open,
+    data_fresh=data_fresh,
+    oi_snapshot_ready=bool(previous),
+    demo=demo,
+    now=now_ist,
+    score_threshold=signal_threshold,
+    premium_risk_pct=premium_risk_pct,
+)
+
+st.divider()
+st.subheader("CE / PE Buy Decision Engine — Intraday 5-minute")
+if signal["signal"] == "BUY CE":
+    st.success(f"🟢 BUY CE · {symbol} {signal['strike']:,.0f} CE · Score {signal['score']}/100")
+elif signal["signal"] == "BUY PE":
+    st.error(f"🔴 BUY PE · {symbol} {signal['strike']:,.0f} PE · Score {signal['score']}/100")
+else:
+    st.warning(f"🟠 WAIT · {signal['direction']} bias · Score {signal['score']}/100")
+
+s1, s2, s3, s4, s5 = st.columns(5)
+s1.metric("5m trend", signal.get("trend_5m", "—"))
+s2.metric("1m / 3m", f"{signal.get('trend_1m', '—')} / {signal.get('trend_3m', '—')}")
+s3.metric("15m trend", signal.get("trend_15m", "—"))
+s4.metric("5m structure", signal.get("structure", "—"))
+s5.metric("Live tick age", f"{last_tick_age:.0f}s" if last_tick_age is not None else "No feed")
+
+if signal.get("entry") is not None:
+    st.markdown("**ATM option premium plan** (reference quote from the latest REST snapshot; verify live premium before entry)")
+    p1, p2, p3, p4, p5 = st.columns(5)
+    p1.metric("Reference entry", f"₹{signal['entry']:.2f}")
+    p2.metric("Stop loss", f"₹{signal['stop_loss']:.2f}")
+    p3.metric("Target 1 · 1R", f"₹{signal['target_1']:.2f}")
+    p4.metric("Target 2 · 2R", f"₹{signal['target_2']:.2f}")
+    p5.metric("Target 3 · 3R", f"₹{signal['target_3']:.2f}")
+    st.caption(f"Candidate: {symbol} {expiry} {signal['strike']:,.0f} {'CE' if signal['signal'] == 'BUY CE' else 'PE'} · Premium risk: {signal.get('risk_pct', premium_risk_pct):.0f}% · Contract security ID: {signal.get('contract_security_id') or 'not returned by this chain response'}")
+
+with st.expander("Signal evidence and WAIT reasons", expanded=signal["signal"] == "WAIT"):
+    if signal.get("checks"):
+        st.json(signal["checks"])
+    for reason in signal.get("reasons", []):
+        st.write(f"• {reason}")
+    st.caption("Scoring is a heuristic alignment measure, not a probability of profit. Missing or stale evidence forces WAIT.")
+
+st.subheader("Multi-timeframe index trend (1m / 3m / 5m / 15m)")
+if not candles.empty:
     trends = trend_table(candles)
     st.dataframe(trends, use_container_width=True, hide_index=True)
-    st.caption("Trend uses locally captured WebSocket index prices, resampled into 1m, 3m, 5m and 15m bars. EMA 20/50 need sufficient bars.")
+    st.caption("Trends use locally captured WebSocket index prices, resampled into 1m, 3m, 5m and 15m bars. 5m signal requires 50 completed 5-minute candles for EMA20/EMA50. Volume-based VWAP is not shown because this worker currently captures index LTP ticker packets only.")
 else:
-    st.info("No WebSocket history found yet. Start `python live_feed_worker.py` in a second terminal (local deployment) to build the index trend history.")
+    st.info("No current-session WebSocket history found. Start `python live_feed_worker.py` in a second terminal and allow candles to accumulate. The signal engine remains WAIT without fresh live ticks.")
 
 live = latest_live_ticks()
 if live:
