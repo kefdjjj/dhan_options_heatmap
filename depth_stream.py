@@ -54,8 +54,8 @@ def fetch_20_depth(client_id: str, access_token: str, security_id: str, timeout_
 def _parse_sdk_lines(lines):
     rows = []
     pattern = re.compile(
-        r"bid\\s*:\\s*\\{price:([\\d.]+),\\s*quantity:(\\d+),\\s*no_of_orders:(\\d+)\\}"
-        r"\\s*\\|\\s*ask\\s*:\\s*\\{price:([\\d.]+),\\s*quantity:(\\d+),\\s*no_of_orders:(\\d+)\\}",
+        r"bid\s*:\s*\{price:([\d.]+),\s*quantity:(\d+),\s*no_of_orders:(\d+)\}"
+        r"\s*\|\s*ask\s*:\s*\{price:([\d.]+),\s*quantity:(\d+),\s*no_of_orders:(\d+)\}",
         re.IGNORECASE
     )
     for level, line in enumerate(lines, start=1):
